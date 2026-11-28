@@ -1,116 +1,90 @@
-// main.ts — entry for make.fun bounty news-image-20261128 (v3).
+// main.ts — copy entry.png to MAKEFUN_OUTPUT_DIR and verify the result.
 //
-// Copies the pre-rendered 1024x1024 JPEG broadsheet (entry.png, sitting
-// next to this file) into the make.fun output directory. Node 22 standard
-// library only: no network access, no extra dependencies, deterministic
-// output — the copied file is byte-identical to the source every run.
-//
-// Contract:
-//   - Output directory: $MAKEFUN_OUTPUT_DIR, or /output when unset/empty.
-//   - Output file:      <output dir>/entry.png
-//   - Exit code 0 on success; any validation failure exits non-zero with
-//     a clear "main.ts: error: ..." message on stderr.
+// Node 22, standard library only. ES module. No network access.
+// The entry image sits next to this file; the output directory comes from
+// the MAKEFUN_OUTPUT_DIR environment variable (default: /output).
 
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { copyFileSync, existsSync, readFileSync, statSync } from "node:fs";
+import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_BYTES = 1_048_576; // 1 MiB image limit for this bounty.
-const JPEG_MAGIC = [0xff, 0xd8, 0xff];
-const JPEG_END = [0xff, 0xd9];
+const MAX_BYTES = 1048576;
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const JPEG_EOI = Buffer.from([0xff, 0xd9]);
 
-function fail(message: string): never {
+function fail(message) {
   console.error(`main.ts: error: ${message}`);
   process.exit(1);
 }
 
-function failIf(condition: boolean, message: string): void {
-  if (condition) fail(message);
+function isJpeg(bytes) {
+  return bytes.length >= 3 && bytes.subarray(0, 3).equals(JPEG_MAGIC);
 }
 
-function checkJpegBytes(bytes: Buffer, label: string): void {
-  failIf(bytes.length === 0, `${label} is empty`);
-  failIf(bytes.length > MAX_BYTES, `${label} is ${bytes.length} bytes, over the 1,048,576 byte limit`);
-  failIf(
-    !JPEG_MAGIC.every((byte, index) => bytes[index] === byte),
-    `${label} does not start with the JPEG magic bytes ff d8 ff`
-  );
-  failIf(
-    !JPEG_END.every((byte, index) => bytes[bytes.length - JPEG_END.length + index] === byte),
-    `${label} does not end with the JPEG end marker ff d9`
-  );
+function endsWithEoi(bytes) {
+  return bytes.length >= 2 && bytes.subarray(bytes.length - 2).equals(JPEG_EOI);
 }
 
-function main(): void {
-  // .ts files run as ES modules under Node's type stripping, so __dirname
-  // does not exist; derive the script directory from the module URL.
-  const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-  const sourcePath = path.join(scriptDir, "entry.png");
+function main() {
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const sourcePath = join(scriptDir, "entry.png");
 
-  // --- Validate the source before touching anything. ---
-  let sourceStat: fs.Stats;
-  try {
-    sourceStat = fs.statSync(sourcePath);
-  } catch {
-    fail(`source entry.png not found at ${sourcePath}`);
+  // Validate the source before copying anything.
+  if (!existsSync(sourcePath)) {
+    fail(`source entry.png is missing: ${sourcePath}`);
   }
-  failIf(!sourceStat.isFile(), `source entry.png at ${sourcePath} is not a regular file`);
-  failIf(sourceStat.size === 0, "source entry.png is empty");
-  failIf(
-    sourceStat.size > MAX_BYTES,
-    `source entry.png is ${sourceStat.size} bytes, over the 1,048,576 byte limit`
-  );
+  const sourceStat = statSync(sourcePath);
+  if (!sourceStat.isFile()) {
+    fail(`source entry.png is not a regular file: ${sourcePath}`);
+  }
+  if (sourceStat.size === 0) {
+    fail("source entry.png is empty");
+  }
+  const source = readFileSync(sourcePath);
+  if (!isJpeg(source)) {
+    fail("source entry.png is not a JPEG (expected magic bytes ff d8 ff)");
+  }
+  if (!endsWithEoi(source)) {
+    fail("source entry.png does not end with the JPEG end marker ff d9");
+  }
 
-  let sourceBytes: Buffer;
+  // Copy to the output directory.
+  const outputDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+  const outputPath = join(outputDir, "entry.png");
   try {
-    sourceBytes = fs.readFileSync(sourcePath);
+    copyFileSync(sourcePath, outputPath);
   } catch (error) {
-    fail(`could not read source entry.png: ${(error as Error).message}`);
-  }
-  checkJpegBytes(sourceBytes, "source entry.png");
-
-  // --- Resolve the output directory and write the copy. ---
-  const rawOutputDir = process.env.MAKEFUN_OUTPUT_DIR;
-  const outputDir = rawOutputDir && rawOutputDir.trim() !== "" ? rawOutputDir : "/output";
-  const outputPath = path.join(outputDir, "entry.png");
-
-  try {
-    fs.mkdirSync(outputDir, { recursive: true });
-  } catch (error) {
-    fail(`could not create output directory ${outputDir}: ${(error as Error).message}`);
+    fail(`could not copy entry.png to ${outputPath}: ${error.message}`);
   }
 
-  try {
-    fs.writeFileSync(outputPath, sourceBytes);
-  } catch (error) {
-    fail(`could not write ${outputPath}: ${(error as Error).message}`);
+  // Verify the output before exiting.
+  if (!existsSync(outputPath)) {
+    fail(`output file was not created: ${outputPath}`);
+  }
+  const outputStat = statSync(outputPath);
+  if (!outputStat.isFile()) {
+    fail(`output is not a regular file: ${outputPath}`);
+  }
+  if (outputStat.size === 0) {
+    fail(`output file is empty: ${outputPath}`);
+  }
+  if (outputStat.size > MAX_BYTES) {
+    fail(
+      `output file is ${outputStat.size} bytes, over the 1048576 byte limit: ${outputPath}`,
+    );
+  }
+  const output = readFileSync(outputPath);
+  if (!isJpeg(output)) {
+    fail("output file is not a JPEG (expected magic bytes ff d8 ff)");
+  }
+  if (!endsWithEoi(output)) {
+    fail("output file does not end with the JPEG end marker ff d9");
+  }
+  if (!output.equals(source)) {
+    fail("output bytes differ from source entry.png");
   }
 
-  // --- Validate the output: byte-identical to the source, and a valid JPEG. ---
-  let outputStat: fs.Stats;
-  try {
-    outputStat = fs.statSync(outputPath);
-  } catch (error) {
-    fail(`could not stat output ${outputPath}: ${(error as Error).message}`);
-  }
-  failIf(!outputStat.isFile(), `output ${outputPath} is not a regular file`);
-  failIf(
-    outputStat.size !== sourceBytes.length,
-    `output ${outputPath} is ${outputStat.size} bytes, expected ${sourceBytes.length}`
-  );
-  let outputBytes: Buffer;
-  try {
-    outputBytes = fs.readFileSync(outputPath);
-  } catch (error) {
-    fail(`could not read back output ${outputPath}: ${(error as Error).message}`);
-  }
-  failIf(
-    !outputBytes.equals(sourceBytes),
-    `output ${outputPath} is not byte-identical to source entry.png`
-  );
-  checkJpegBytes(outputBytes, `output ${outputPath}`);
-
-  console.log(`main.ts: wrote ${outputPath} (${outputBytes.length} bytes)`);
+  console.log(`main.ts: wrote ${outputPath} (${outputStat.size} bytes, verified)`);
 }
 
 main();
